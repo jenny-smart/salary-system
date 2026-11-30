@@ -284,6 +284,84 @@ def _setup_mail_sheet(mail_ss: gspread.Spreadsheet, roster_id: str, period: str,
     _emit(log, f"mail!A1 已設定 roster_id；A2 已更新 {yyyymm} 專員名冊公式")
 
 
+def _fill_a_column(ws: gspread.Worksheet, last_row: int, log=None) -> int:
+    """
+    A 欄（email 公式）補到 B 欄最後一列非空白為止。
+
+    工作表是從上一期複製來的，A 欄公式只到上一期名單長度；本期名單較長時，
+    把 A 欄現有的公式往下複製到空白格（相對參照會自動調整）。
+    已有內容（公式或手填 email）的格子不動；A 欄若是 ARRAYFORMULA 則不需補。
+    回傳補上的格數。
+    """
+    if last_row < 2:
+        return 0
+
+    a_rows = ws.get(f"A2:A{last_row}", value_render_option="FORMULA") or []
+    a_vals = [
+        str(a_rows[i][0]).strip() if i < len(a_rows) and a_rows[i] else ""
+        for i in range(last_row - 1)
+    ]
+
+    if any("ARRAYFORMULA" in v.upper() for v in a_vals if v.startswith("=")):
+        return 0
+
+    template_row = next(
+        (i + 2 for i, v in enumerate(a_vals) if v.startswith("=")), None
+    )
+    if template_row is None:
+        # 本期範圍內沒有公式，往下找上一期留下的公式當範本
+        more = ws.get(f"A{last_row + 1}:A{last_row + 300}", value_render_option="FORMULA") or []
+        for i, r in enumerate(more):
+            if r and str(r[0]).strip().startswith("="):
+                template_row = last_row + 1 + i
+                break
+
+    blank_runs = []
+    start = None
+    for i, v in enumerate(a_vals):
+        row = i + 2
+        if not v:
+            start = row if start is None else start
+        elif start is not None:
+            blank_runs.append((start, row - 1))
+            start = None
+    if start is not None:
+        blank_runs.append((start, last_row))
+
+    if not blank_runs:
+        return 0
+    if template_row is None:
+        _emit(log, f"⚠️ {ws.title} A 欄沒有可複製的公式，{sum(e - s + 1 for s, e in blank_runs)} 列 email 空白，請手動補")
+        return 0
+
+    requests = [
+        {
+            "copyPaste": {
+                "source": {
+                    "sheetId": ws.id,
+                    "startRowIndex": template_row - 1,
+                    "endRowIndex": template_row,
+                    "startColumnIndex": 0,
+                    "endColumnIndex": 1,
+                },
+                "destination": {
+                    "sheetId": ws.id,
+                    "startRowIndex": s - 1,
+                    "endRowIndex": e,
+                    "startColumnIndex": 0,
+                    "endColumnIndex": 1,
+                },
+                "pasteType": "PASTE_FORMULA",
+            }
+        }
+        for s, e in blank_runs
+    ]
+    ws.spreadsheet.batch_update({"requests": requests})
+    filled = sum(e - s + 1 for s, e in blank_runs)
+    _emit(log, f"{ws.title} A 欄已補公式 {filled} 列（至第 {last_row} 列）")
+    return filled
+
+
 def _write_period_rows(
     period_ws: gspread.Worksheet,
     period: str,
@@ -324,6 +402,7 @@ def _write_period_rows(
         if any(any(v for v in r) for r in status_rows):
             period_ws.update(f"F2:K{1 + len(data)}", status_rows, value_input_option="RAW")
             _emit(log, f"保留已寄出狀態 {sum(1 for r in status_rows if r[0])} 筆")
+        _fill_a_column(period_ws, 1 + len(data), log=log)
 
     written_names = period_ws.get(
         "B2:B", value_render_option="FORMATTED_VALUE"
@@ -482,6 +561,7 @@ def _sync_tool_deposit(
     status_rows = [kept_status.get(str(a).strip(), [""] * 6) for a, _b in rows]
     if any(r[0] for r in status_rows):
         ws.update(f"G2:L{1 + len(values)}", status_rows, value_input_option="RAW")
+    _fill_a_column(ws, 1 + len(values), log=log)
     _emit(log, f"工具包押金完成：{len(values)} 筆，日期 {due_text}")
     return len(values)
 
