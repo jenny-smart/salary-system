@@ -460,3 +460,22 @@ def test_deposit_prep_is_separate_from_fee_prep(monkeypatch):
     monkeypatch.setattr(sfm, "_write_period_rows", lambda *a, **k: 0)
     sfm.sync_service_fee_mail("root", "202611-2", "台北", roster_id="r26", log=lambda *_: None)
     assert calls == []
+
+
+def test_deposit_mail_cc_by_region_and_not_on_test_mail():
+    assert sender.deposit_cc("台北") == "tpe@lemonclean.com.tw"
+    assert sender.deposit_cc("台中區") == "tc@lemonclean.com.tw"
+    assert sender.deposit_cc("桃園") == ""
+
+    def run(**kw):
+        ws = FakeSheet([_dep_row("a@x.com", "林佳緯")])
+        gmail = FakeGmail()
+        sender.send_mails(gmail, ws, MAILBOX, "名", lambda r, t: sender.build_deposit_html(r),
+                          sender.DEPOSIT, "202610-2", pause=0, cc="tpe@lemonclean.com.tw", **kw)
+        return gmail.sent[0]
+
+    msg = run()
+    assert msg["To"] == "a@x.com" and msg["Cc"] == "tpe@lemonclean.com.tw"
+    assert run(test_to="me@x.com")["Cc"] is None  # 測試信不副本
+    raw = base64.urlsafe_b64decode(sender.build_message(MAILBOX, "x", "a@x.com", "s", "<p>x</p>")["raw"])
+    assert email.message_from_bytes(raw, policy=policy.default)["Cc"] is None  # 承攬費信不受影響
