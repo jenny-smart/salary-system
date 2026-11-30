@@ -47,12 +47,16 @@ class Summary:
 
 source = ast.parse(Path('modules/cleaning_process_3.py').read_text())
 source.body = [n for n in source.body if isinstance(n, ast.FunctionDef)
-               and n.name in {'_append_project_people_to_summary', '_log'}]
-namespace = dict(gspread=SimpleNamespace(Worksheet=object), List=list,
+               and n.name in {'_append_project_people_to_summary', '_log',
+                              '_project_rows_in_summary', '_name_key', '_to_num',
+                              '_normal_pdf_names'}]
+import unicodedata
+namespace = dict(unicodedata=unicodedata, Optional=object, gspread=SimpleNamespace(Worksheet=object), List=list,
                  SUMMARY_START=4, SUMMARY_END=120, project_people=project_people,
                  _present=_present, time=SimpleNamespace(sleep=lambda _: None))
 exec(compile(source, 'settlement', 'exec'), namespace)
 append_people = namespace['_append_project_people_to_summary']
+normal_pdf_names = namespace['_normal_pdf_names']
 
 
 class ProjectSalaryTest(unittest.TestCase):
@@ -95,3 +99,17 @@ class ProjectSalaryTest(unittest.TestCase):
         summary = Summary([['甲']], [['甲', '', '', "='專案薪資表'!L2045"]])
         self.assertEqual(append_people(summary, Project([], b2=0), []), [])
         self.assertEqual(summary.clears, ['A4:G4'])
+
+    def test_pdf_names_exclude_project_rows(self):
+        # 一般列：甲、乙；專案列：甲（同名）、丙（只有專案）
+        values = [['甲', '', '', 100, 0], ['乙', '', '', 50, 0], ['丁', '', '', 0, 0],
+                  ['甲', '', '', 30, 0], ['丙', '', '', 20, 0]]
+        formulas = [[], [], [],
+                    ['甲', '', '', "=HLOOKUP($A7,'專案薪資表'!$1:$2046,2045,FALSE)"],
+                    ['丙', '', '', "=HLOOKUP($A8,'專案薪資表'!$1:$2046,2045,FALSE)"]]
+        summary = Summary(values, formulas)
+        self.assertEqual(normal_pdf_names(summary, [7, 8], True, []), ['甲', '乙'])
+        # 下半月 D 為靜態值，仍可由 E 欄公式辨識專案列
+        values2 = [['甲', '', '', 0, 80], ['丙', '', '', 20, 40]]
+        formulas2 = [[], ['丙', '', '', 20, "=IF('專案薪資單'!$AD$1=$E$1,HLOOKUP($A5,'專案薪資表'!$1:$2046,2046,FALSE),0)"]]
+        self.assertEqual(normal_pdf_names(Summary(values2, formulas2), [], False, []), ['甲'])
