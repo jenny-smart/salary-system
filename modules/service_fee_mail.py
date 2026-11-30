@@ -584,7 +584,8 @@ def sync_service_fee_mail(
     3. 複製前一期工作表為目前期別；D1 清空；清 B2:K（已寄出的 F:K 依姓名＋檔名保留）
     4. 依序寫入 清潔PDF、專案PDF、其他承攬PDF 的姓名/連結
     5. 其他承攬列依 I 欄服務名稱把「清潔」改為水洗/家電/其他服務
-    6. 若 清潔承攬 PDF產出!A121:B 有資料，建立目前期別工具包押金
+
+    工具包押金已獨立為 sync_tool_deposit（「工具包押金前置作業」）。
     """
     # Service Account：主控表、清潔承攬、其他承攬
     gc = get_gspread_client()
@@ -651,14 +652,6 @@ def sync_service_fee_mail(
         log=log,
     )
 
-    deposit_count = _sync_tool_deposit(
-        mail_ss,
-        cleaning_ss,
-        period,
-        region,
-        log=log,
-    )
-
     # 舊打卡鍵保留，另新增本功能總打卡。
     record_execution(region, period, "清潔承攬mail", len(cleaning_rows) + len(project_rows))
     record_execution(region, period, "其他承攬mail", len(other_rows))
@@ -666,6 +659,50 @@ def sync_service_fee_mail(
 
     _emit(
         log,
-        f"✅ 承攬費通知信完成：通知 {total} 筆；工具包押金 {deposit_count} 筆",
+        f"✅ 承攬費通知信完成：通知 {total} 筆（工具包押金請另外執行「工具包押金前置作業」）",
     )
     return total
+
+
+def sync_tool_deposit(
+    root_folder_id: str,
+    period: str,
+    region: str,
+    mail_id: str = "",
+    cleaning_file_id: str = "",
+    log=None,
+) -> int:
+    """
+    工具包押金前置作業（從承攬費通知信前置作業獨立出來）。
+
+    讀 清潔承攬「場次時數薪資總表」A121:B 的押金名單，
+    建立／重整各區 mail 試算表的「{期別}工具包押金」工作表
+    （沒有就複製最近一期；已寄出的 G:L 狀態依姓名保留）。
+    名單為空時不建立工作表，打卡 0 筆。
+    """
+    gc = get_gspread_client()
+    mail_gc = get_jenny_gspread_client()
+
+    cfg = dict(_region_ids(gc, region))
+    if str(mail_id or "").strip():
+        cfg["mail_id"] = str(mail_id).strip()
+    cfg = cfg_for_period(cfg, period)
+    mail_id = str(cfg.get("mail_id", "") or "").strip()
+    if not mail_id:
+        raise ValueError(f"【{region}】地區設定 mail_id 為空")
+
+    cleaning_file_id = cleaning_file_id or _find_period_file(
+        root_folder_id, period, "清潔承攬", region
+    )
+    if not cleaning_file_id:
+        raise FileNotFoundError(f"找不到 {period}清潔承攬-{region}")
+
+    _emit(log, f"▶ 工具包押金前置作業 {region} {period} 開始")
+    mail_ss = mail_gc.open_by_key(mail_id)
+    cleaning_ss = gc.open_by_key(cleaning_file_id)
+    _emit(log, f"清潔承攬來源：{cleaning_ss.title}（ID={cleaning_file_id}）")
+
+    count = _sync_tool_deposit(mail_ss, cleaning_ss, period, region, log=log)
+    record_execution(region, period, "工具包押金前置作業", count)
+    _emit(log, f"✅ 工具包押金前置作業完成：{count} 筆")
+    return count
