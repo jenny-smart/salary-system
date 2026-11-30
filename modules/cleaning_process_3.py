@@ -1,6 +1,11 @@
 """
 Lemon Clean 清潔承攬 — 06季獎金 / 結算作業
-檔案：modules/cleaning_process_3.py
+檔案：modules/cleaning_process_3.py  v2026-12-01
+
+更新紀錄：
+- 2026-12-01：修正結算時同時有薪資表與專案薪資表，專案專員在 PDF產出 重複生成。
+  PDF產出 名單改由總表「非專案列」本期金額 > 0 產生，專案列只進 專案PDF產出；
+  同一人同時有一般與專案金額時，兩邊仍各產一份。總表 P~Q / W~X 不變。
 
 打卡：統一寫入主控試算表（record_execution），不寫入 exec 工作表。
     06季獎金  → task_key = "06季獎金"（待實作）
@@ -14,8 +19,9 @@ Lemon Clean 清潔承攬 — 06季獎金 / 結算作業
         上半月：P~Q 欄（D>0）、N~O 欄（帳戶）
         下半月：W~X 欄（E>0）、U~V 欄（帳戶）
     步驟3：
-        上半月：場次時數薪資總表 Q4:Q → PDF產出 B2:B，B欄非空的 H欄=Y
-        下半月：場次時數薪資總表 X4:X → PDF產出 B2:B，B欄非空的 H欄=Y
+        上半月：場次時數薪資總表非專案列 D>0 → PDF產出 B2:B，B欄非空的 H欄=Y
+        下半月：場次時數薪資總表非專案列 E>0 → PDF產出 B2:B，B欄非空的 H欄=Y
+        專案列只進 專案PDF產出（不進 PDF產出）
 
 專案人員列（場次時數薪資總表 A 欄尾端）：
     上半月：D/E 皆寫入參照專案薪資表的公式
@@ -123,8 +129,8 @@ def run_settlement(
         上半月：P~Q（A姓名/D數值，D>0）、N~O（P欄姓名對應H欄找I:J）
         下半月：W~X（A姓名/E數值，E>0）、U~V（X欄姓名對應H欄找I:J）
     步驟3：
-        上半月：Q4:Q → PDF產出 B2:B，B非空的 H欄=Y
-        下半月：X4:X → PDF產出 B2:B，B非空的 H欄=Y
+        上半月：非專案列 D>0 → PDF產出 B2:B，B非空的 H欄=Y
+        下半月：非專案列 E>0 → PDF產出 B2:B，B非空的 H欄=Y
     """
     label = "上半月" if is_first_half else "下半月"
     _log(log, f"▶ 結算作業 {label} 開始")
@@ -526,6 +532,38 @@ def _project_names_with_amount(
     return kept
 
 
+def _normal_pdf_names(
+    ws_summary: gspread.Worksheet,
+    project_rows: list[int],
+    is_first_half: bool,
+    log: List[str],
+) -> List[str]:
+    """
+    一般 PDF產出名單：總表 A 欄、本期金額 > 0（上半月 D、下半月 E），
+    排除專案列（本次追加的列＋公式參照專案薪資表的列）。
+    同一人若同時有一般列與專案列，一般列仍會保留。
+    """
+    skip = set(project_rows) | {row for row, _, _ in _project_rows_in_summary(ws_summary)}
+    values = ws_summary.get(
+        f"A{SUMMARY_START}:E{SUMMARY_END}", value_render_option="UNFORMATTED_VALUE"
+    ) or []
+    names, skipped = [], 0
+    for offset, row in enumerate(values):
+        row_num = SUMMARY_START + offset
+        row = list(row) + [""] * (5 - len(row))
+        name = str(row[0] or "").strip()
+        amount = _to_num(row[3] if is_first_half else row[4])
+        if not name or amount <= 0:
+            continue
+        if row_num in skip:
+            skipped += 1
+            continue
+        names.append(name)
+    if skipped:
+        _log(log, f"    PDF產出：排除專案列 {skipped} 筆（改列於專案PDF產出）")
+    return names
+
+
 def _step3_pdf_output(
     ws_summary: gspread.Worksheet,
     ws_pdf: gspread.Worksheet,
@@ -538,8 +576,9 @@ def _step3_pdf_output(
 ) -> None:
     """
     貼入前先清空 PDF產出 和 專案PDF產出 的 B2:H。
-    上半月：Q4:Q → PDF產出 B2:B，B非空的 H欄=Y
-    下半月：X4:X → PDF產出 B2:B，B非空的 H欄=Y
+    上半月：總表非專案列 D>0 → PDF產出 B2:B，B非空的 H欄=Y
+    下半月：總表非專案列 E>0 → PDF產出 B2:B，B非空的 H欄=Y
+    （專案列不進 PDF產出，只進專案PDF產出）
     專案PDF產出：專案薪資表 F2:F 名單中，只列總表專案列本期金額 > 0 者
         （上半月看 D、下半月看 E）
     """
@@ -548,13 +587,11 @@ def _step3_pdf_output(
     ws_proj_pdf.batch_clear(["B2:H"])
     _log(log, "    PDF產出 & 專案PDF產出 B2:H 已清空")
 
-    src_col = "Q" if is_first_half else "X"
+    src_col = "D" if is_first_half else "E"
 
-    src_vals = ws_summary.get(
-        f"{src_col}4:{src_col}",
-        value_render_option="UNFORMATTED_VALUE"
-    ) or []
-    names = [str(r[0]).strip() for r in src_vals if r and str(r[0]).strip()]
+    # 一般 PDF 名單只取總表「非專案列」本期金額 > 0 者；
+    # 專案列只進專案PDF產出，避免專案專員在 PDF產出 重複生成。
+    names = _normal_pdf_names(ws_summary, project_rows or [], is_first_half, log)
 
     project_values = ws_project_salary.get(
         "F2:F", value_render_option="UNFORMATTED_VALUE"
@@ -582,7 +619,7 @@ def _step3_pdf_output(
     normal_names = list(names)
 
     if not names and not project_pdf_names:
-        _log(log, f"    {src_col}4 無資料，跳過 PDF產出寫入")
+        _log(log, f"    總表本期（{src_col}欄）無金額 > 0 人員，跳過 PDF產出寫入")
         return
 
     if normal_names:
