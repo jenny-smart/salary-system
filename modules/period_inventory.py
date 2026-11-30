@@ -26,13 +26,15 @@ ONE_CLICK_STEPS = (
 )  # ⑧ 06季獎金尚未實作，不列入
 
 # 不列入盤點的功能（隨時可按，沒有「完成」的概念）
-INVENTORY_EXCLUDE = {"④ 更新寄信狀態"}
+INVENTORY_EXCLUDE = {"⑤ 更新寄信狀態"}
 
 # 寄信功能：完成與否看各區 mail 試算表的發送時間（load_send_progress），不看執行紀錄
 SEND_FUNCS = {
     ("📨 承攬作業", "② 寄出承攬費通知信"): "fee",
-    ("📨 承攬作業", "③ 寄出工具包押金通知信"): "deposit",
+    ("📨 承攬作業", "④ 寄出工具包押金通知信"): "deposit",
 }
+# 工具包押金前置作業：mail 試算表已有本期押金工作表也算完成（獨立前由 ① 一併建立）
+DEPOSIT_PREP = ("📨 承攬作業", "③ 工具包押金前置作業")
 # 需要確認才寄的功能：盤點勾選後要另外勾「確認寄出」
 CONFIRM_FUNCS = {func for _system, func in SEND_FUNCS}
 
@@ -51,8 +53,9 @@ ALIASES = {
     ("📦 其他承攬", "② 執行全部結算"): tuple(f"{s}結算" for s in _OTHER_SERVICES),
     ("📦 其他承攬", "③ 產出全部PDF"): tuple(f"{s}薪資單" for s in _OTHER_SERVICES),
     ("📨 承攬作業", "① 承攬費通知信前置作業"): ("承攬費通知信", "清潔承攬mail"),
-    ("📨 承攬作業", "⑤ 元大承攬費及工具包押金"): ("元大承攬費",),
-    ("📨 承攬作業", "⑥ 清潔承攬／其他承攬費申報"): ("承攬費申報",),
+    ("📨 承攬作業", "③ 工具包押金前置作業"): ("工具包押金前置作業",),
+    ("📨 承攬作業", "⑥ 元大承攬費及工具包押金"): ("元大承攬費",),
+    ("📨 承攬作業", "⑦ 清潔承攬／其他承攬費申報"): ("承攬費申報",),
 }
 # 沒有打卡、只能看 Python 執行紀錄的功能（避免功能名稱剛好等於別的打卡項目）
 NO_PUNCH = {"⑨ 搬運ATM", "⑩ 金流對帳彙總＋檢核", "⑩ 一鍵執行", "⑪ 產生PDF", "⑫ 產生專案PDF"}
@@ -98,6 +101,11 @@ def inventory_map(function_map: dict[str, list[str]]) -> dict[str, list[str]]:
 
 def apply_send_progress(result: dict, progress: dict, areas: list[str]) -> dict:
     """寄信功能依 mail 試算表判斷：全部列都有發送時間＝完成；部分寄出或尚未寄＝未完成。"""
+    for area in areas:
+        prep_key = (area, *DEPOSIT_PREP)
+        if prep_key in result and result[prep_key].state != DONE \
+                and (progress.get(area) or {}).get("deposit") is not None:
+            result[prep_key] = Status(DONE, "", "本期押金工作表已建立")
     for (system, func), key in SEND_FUNCS.items():
         for area in areas:
             if (area, system, func) not in result:
@@ -108,9 +116,13 @@ def apply_send_progress(result: dict, progress: dict, areas: list[str]) -> dict:
             sheet = progress[area].get(key)
             if sheet is None:
                 # 押金名單只在本期有人達門檻時才建立（上、下半月都可能沒有）；
-                # 但 ① 還沒跑時無從判斷，先算未完成
-                if key == "deposit" and progress[area].get("fee") is not None:
-                    result[(area, system, func)] = Status(DONE, "", "本期沒有押金名單")
+                # ③ 工具包押金前置作業還沒跑時無從判斷，先算未完成
+                if key == "deposit":
+                    prep = result.get((area, *DEPOSIT_PREP))
+                    if prep is None or prep.state == DONE:
+                        result[(area, system, func)] = Status(DONE, "", "本期沒有押金名單")
+                    else:
+                        result[(area, system, func)] = Status(NONE, "", "尚未建立本期押金名單（先執行 ③ 工具包押金前置作業）")
                 else:
                     result[(area, system, func)] = Status(NONE, "", "尚未建立本期名單（先執行 ① 承攬費通知信前置作業）")
                 continue

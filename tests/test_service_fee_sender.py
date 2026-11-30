@@ -416,3 +416,47 @@ def test_subject_annotation_in_sheet_does_not_fail_same_person_check():
     assert "不是本期" in sender.check_same_person(wrong, sender.FEE, "202611-1")
     other = dict(row, subject="【更正】202611-1 檸檬家事｜清潔承攬服務費_乙")
     assert "不是甲" in sender.check_same_person(other, sender.FEE, "202611-1")
+
+
+def test_deposit_prep_is_separate_from_fee_prep(monkeypatch):
+    """② 工具包押金前置作業獨立：自己開 mail／清潔承攬檔、建押金表、打卡；① 不再碰押金表。"""
+    import importlib
+    import sys
+
+    for name in ("modules.auth", "modules.drive_helper", "modules.sheet_helper", "modules.service_fee_mail"):
+        monkeypatch.delitem(sys.modules, name, raising=False)
+    sfm = importlib.import_module("modules.service_fee_mail")
+
+    class SS:
+        def __init__(self, key):
+            self.key, self.title = key, f"title-{key}"
+
+    class GC:
+        def open_by_key(self, key):
+            return SS(key)
+
+    calls, punches = [], []
+    monkeypatch.setattr(sfm, "get_gspread_client", lambda: GC())
+    monkeypatch.setattr(sfm, "get_jenny_gspread_client", lambda: GC())
+    monkeypatch.setattr(sfm, "_region_ids", lambda gc, region: {"mail_id": "m26"})
+    monkeypatch.setattr(sfm, "cfg_for_period", lambda cfg, period: cfg)
+    monkeypatch.setattr(sfm, "_find_period_file", lambda root, period, label, region: f"{label}-file")
+    monkeypatch.setattr(sfm, "_sync_tool_deposit",
+                        lambda mail_ss, cleaning_ss, period, region, log=None:
+                        calls.append((mail_ss.key, cleaning_ss.key, period, region)) or 3)
+    monkeypatch.setattr(sfm, "record_execution", lambda *a: punches.append(a))
+
+    assert sfm.sync_tool_deposit("root", "202611-2", "台北", log=lambda *_: None) == 3
+    assert calls == [("m26", "清潔承攬-file", "202611-2", "台北")]
+    assert punches == [("台北", "202611-2", "工具包押金前置作業", 3)]
+
+    # ① 承攬費通知信前置作業：跑完不會呼叫 _sync_tool_deposit
+    calls.clear()
+    monkeypatch.setattr(sfm, "get_jenny_drive_service", lambda: None)
+    monkeypatch.setattr(sfm, "_setup_mail_sheet", lambda *a, **k: None)
+    monkeypatch.setattr(sfm, "_pairs_with_service", lambda *a, **k: [])
+    monkeypatch.setattr(sfm, "_only_current_period", lambda rows, *a: rows)
+    monkeypatch.setattr(sfm, "_copy_period_sheet", lambda *a, **k: None)
+    monkeypatch.setattr(sfm, "_write_period_rows", lambda *a, **k: 0)
+    sfm.sync_service_fee_mail("root", "202611-2", "台北", roster_id="r26", log=lambda *_: None)
+    assert calls == []

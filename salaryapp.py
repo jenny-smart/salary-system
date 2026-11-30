@@ -590,10 +590,11 @@ FUNCTION_MAP = {
     "📨 承攬作業": [
         "① 承攬費通知信前置作業",
         "② 寄出承攬費通知信",
-        "③ 寄出工具包押金通知信",
-        "④ 更新寄信狀態",
-        "⑤ 元大承攬費及工具包押金",
-        "⑥ 清潔承攬／其他承攬費申報",
+        "③ 工具包押金前置作業",
+        "④ 寄出工具包押金通知信",
+        "⑤ 更新寄信狀態",
+        "⑥ 元大承攬費及工具包押金",
+        "⑦ 清潔承攬／其他承攬費申報",
     ],
 }
 
@@ -659,10 +660,13 @@ for function_name in FUNCTION_MAP[system]:
         if system == "📨 承攬作業" and function_name == "② 寄出承攬費通知信":
             st.caption("用各區寄件 Gmail 寄出本期工作表中 F 欄（發送時間）空白的列；已寄過的不會重寄。"
                        "信件內文同「① 範本草稿內文」，回覆期限取上方設定。")
-        if system == "📨 承攬作業" and function_name == "③ 寄出工具包押金通知信":
-            st.caption("寄出「期別工具包押金」工作表中 G 欄（發送時間）空白的列，內容同「<<MEMO>>」押金草稿。")
+        if system == "📨 承攬作業" and function_name == "③ 工具包押金前置作業":
+            st.caption("讀清潔承攬「場次時數薪資總表」第 121 列起的押金名單，建立／重整「期別工具包押金」工作表；"
+                       "已寄出的狀態會保留。請先完成清潔承攬「⑭ 工具包押金」。")
+        if system == "📨 承攬作業" and function_name == "④ 寄出工具包押金通知信":
+            st.caption("寄出「期別工具包押金」工作表中 G 欄（發送時間）空白的列，內容同「<<MEMO>>」押金草稿；名單由「③ 工具包押金前置作業」建立。")
 if system == "📨 承攬作業" and any(f in selected_functions
-                                   for f in ("② 寄出承攬費通知信", "③ 寄出工具包押金通知信")):
+                                   for f in ("② 寄出承攬費通知信", "④ 寄出工具包押金通知信")):
     st.caption("寄出前會逐列核對：主旨、D 欄檔名、連結的實際檔名都要是 B 欄同一人，有任何一列不符就整批不寄。")
     st.text_input("測試收件信箱（填了只寄第一封測試信到這裡，不寄給專員）", key="fee_send_test_to")
     st.text_input("承攬費信件主旨註記（選填，加在主旨最前面，例如：【重寄】）", key="fee_subject_prefix")
@@ -1736,6 +1740,21 @@ if run_clicked and _run_engine == "PYTHON":
                             ),
                         }
                         add_log("草稿內文與公告已產生，請至下方「📢 承攬服務費草稿／公告」複製", "success")
+
+                    elif _plain_func == "工具包押金前置作業":
+                        from modules.service_fee_mail import sync_tool_deposit
+
+                        def deposit_log(message):
+                            add_log(message, "success" if "✅" in message else "error" if "❌" in message
+                                    else "warning" if "⚠️" in message else "info")
+
+                        sync_tool_deposit(
+                            root_folder_id=root_id,
+                            period=_period,
+                            region=_name,
+                            mail_id=str(_region.get("mail_id", "") or ""),
+                            log=deposit_log,
+                        )
 
                     elif _plain_func in ("寄出承攬費通知信", "更新寄信狀態", "寄出工具包押金通知信"):
                         from modules import service_fee_sender as _sender
