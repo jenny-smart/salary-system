@@ -30,11 +30,11 @@ INVENTORY_EXCLUDE = {"⑤ 更新寄信狀態"}
 
 # 寄信功能：完成與否看各區 mail 試算表的發送時間（load_send_progress），不看執行紀錄
 SEND_FUNCS = {
-    ("📨 承攬作業", "③ 寄出承攬費通知信"): "fee",
+    ("📨 承攬作業", "② 寄出承攬費通知信"): "fee",
     ("📨 承攬作業", "④ 寄出工具包押金通知信"): "deposit",
 }
 # 工具包押金前置作業：mail 試算表已有本期押金工作表也算完成（獨立前由 ① 一併建立）
-DEPOSIT_PREP = ("📨 承攬作業", "② 工具包押金前置作業")
+DEPOSIT_PREP = ("📨 承攬作業", "③ 工具包押金前置作業")
 # 需要確認才寄的功能：盤點勾選後要另外勾「確認寄出」
 CONFIRM_FUNCS = {func for _system, func in SEND_FUNCS}
 
@@ -53,7 +53,7 @@ ALIASES = {
     ("📦 其他承攬", "② 執行全部結算"): tuple(f"{s}結算" for s in _OTHER_SERVICES),
     ("📦 其他承攬", "③ 產出全部PDF"): tuple(f"{s}薪資單" for s in _OTHER_SERVICES),
     ("📨 承攬作業", "① 承攬費通知信前置作業"): ("承攬費通知信", "清潔承攬mail"),
-    ("📨 承攬作業", "② 工具包押金前置作業"): ("工具包押金前置作業",),
+    ("📨 承攬作業", "③ 工具包押金前置作業"): ("工具包押金前置作業",),
     ("📨 承攬作業", "⑥ 元大承攬費及工具包押金"): ("元大承攬費",),
     ("📨 承攬作業", "⑦ 清潔承攬／其他承攬費申報"): ("承攬費申報",),
 }
@@ -116,13 +116,13 @@ def apply_send_progress(result: dict, progress: dict, areas: list[str]) -> dict:
             sheet = progress[area].get(key)
             if sheet is None:
                 # 押金名單只在本期有人達門檻時才建立（上、下半月都可能沒有）；
-                # ② 工具包押金前置作業還沒跑時無從判斷，先算未完成
+                # ③ 工具包押金前置作業還沒跑時無從判斷，先算未完成
                 if key == "deposit":
                     prep = result.get((area, *DEPOSIT_PREP))
                     if prep is None or prep.state == DONE:
                         result[(area, system, func)] = Status(DONE, "", "本期沒有押金名單")
                     else:
-                        result[(area, system, func)] = Status(NONE, "", "尚未建立本期押金名單（先執行 ② 工具包押金前置作業）")
+                        result[(area, system, func)] = Status(NONE, "", "尚未建立本期押金名單（先執行 ③ 工具包押金前置作業）")
                 else:
                     result[(area, system, func)] = Status(NONE, "", "尚未建立本期名單（先執行 ① 承攬費通知信前置作業）")
                 continue
