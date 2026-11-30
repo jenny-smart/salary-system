@@ -97,10 +97,12 @@ def _html_to_text(body: str) -> str:
     return html.unescape(re.sub(r"<[^>]+>", "", text)).strip()
 
 
-def build_message(mailbox: str, sender_name: str, to: str, subject: str, body_html: str) -> dict:
+def build_message(mailbox: str, sender_name: str, to: str, subject: str, body_html: str, cc: str = "") -> dict:
     msg = EmailMessage()
     msg["From"] = formataddr((sender_name, mailbox))
     msg["To"] = to
+    if cc:
+        msg["Cc"] = cc
     msg["Subject"] = subject
     msg.set_content(_html_to_text(body_html), charset="utf-8")
     msg.add_alternative(
@@ -136,6 +138,16 @@ class MailKind:
 
 FEE = MailKind("承攬費通知信", "", "E", "F", {"link": "C", "file": "D"})
 DEPOSIT = MailKind("工具包押金通知信", "工具包押金", "F", "G", {"session": "C", "date": "D", "money": "E"})
+
+# 工具包押金通知信副本（正式寄出才加；測試信不副本）
+DEPOSIT_CC = {
+    "台北": "tpe@lemonclean.com.tw",
+    "台中": "tc@lemonclean.com.tw",
+}
+
+
+def deposit_cc(region: str) -> str:
+    return DEPOSIT_CC.get(str(region or "").replace("區", "").strip(), "")
 
 
 def read_rows(ws, kind: MailKind = FEE) -> list[dict]:
@@ -250,8 +262,9 @@ def send_mails(
     track: bool = False,
     link_file_name: Optional[Callable[[str], str]] = None,
     subject_prefix: str = "",
+    cc: str = "",
 ) -> dict:
-    """寄出發送時間空白的列。body_for(row, tracked) 產生內文。
+    """寄出發送時間空白的列。cc 為正式信的副本收件人（測試信不加副本）。body_for(row, tracked) 產生內文。
     subject_prefix 會加在實際寄出的主旨前（例如「【重寄】」）；工作表 E 欄與寄前核對仍用原主旨。
     因為主旨不同，不會被寄件備份的「同主旨已寄」判斷擋下。
 
@@ -323,7 +336,7 @@ def send_mails(
                     result["skipped"] += 1
                     continue
                 sent = gmail.users().messages().send(userId="me", body=build_message(
-                    mailbox, sender_name, r["email"], subject_of(r), body_for(r, track))).execute()
+                    mailbox, sender_name, r["email"], subject_of(r), body_for(r, track), cc=cc)).execute()
                 t = _now_text()
                 writer.set(r["row"], t, SENT, t, sent.get("threadId", ""), r["token"])
                 result["sent"] += 1
@@ -488,9 +501,11 @@ def run_send_deposit(region: str, period: str, mail_id: str = "", log=None, test
     except gspread.WorksheetNotFound:
         _emit(log, f"⚠️ 沒有「{period}{DEPOSIT.sheet_suffix}」工作表（本期沒有人達押金門檻，或尚未執行「③ 工具包押金前置作業」），不寄信")
         return {"sent": 0, "skipped": 0, "failed": [], "total": 0}
-    _emit(log, f"▶ 工具包押金寄信 {region} {period}：寄件 {mailbox}")
+    cc = deposit_cc(region)
+    _emit(log, f"▶ 工具包押金寄信 {region} {period}：寄件 {mailbox}" + (f"，副本 {cc}" if cc and not test_to else ""))
     result = send_mails(get_gmail_service(mailbox), ws, mailbox, sender_display_name(region),
-                        lambda r, _tracked: build_deposit_html(r), DEPOSIT, period, log=log, test_to=test_to)
+                        lambda r, _tracked: build_deposit_html(r), DEPOSIT, period, log=log, test_to=test_to,
+                        cc=cc)
     if not test_to:
         _punch_progress(region, period, "寄出工具包押金通知信", ws, DEPOSIT)
     return result
