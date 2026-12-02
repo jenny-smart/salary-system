@@ -52,10 +52,14 @@ def parse_number(value) -> float:
         return 0.0
 
 
+PLACEHOLDER_RE = __import__("re").compile(r"^檸檬人\d*$")
+
+
 def split_staff(text: str) -> List[str]:
-    """「A X B X C」→ [A, B, C]"""
+    """「A X B X C」→ [A, B, C]；「檸檬人1」這類還沒派人的佔位名字不算。"""
     import re
-    return [p.strip() for p in re.split(r"\s*[Xx×＊*、,，/／]\s*", str(text or "")) if p.strip()]
+    return [p.strip() for p in re.split(r"\s*[Xx×＊*、,，/／]\s*", str(text or ""))
+            if p.strip() and not PLACEHOLDER_RE.match(p.strip())]
 
 
 @dataclass

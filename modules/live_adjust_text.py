@@ -79,8 +79,9 @@ def _norm(s: str) -> str:
     return re.sub(r"\s+", "", str(s or ""))
 
 
-def _apply(order: Order, text: str, source: str, reporter: str, res: AdjustResult) -> bool:
-    ph = parse_people_hours(text)
+def _apply(order: Order, text: str, source: str, reporter: str, res: AdjustResult,
+           hint: Optional[Tuple[int, int, float]] = None, quiet: bool = False) -> bool:
+    ph = parse_people_hours(text) or hint
     if ph:
         sign, n, h = ph
         named = [s for s in order.staff if s and s in text]
@@ -91,8 +92,9 @@ def _apply(order: Order, text: str, source: str, reporter: str, res: AdjustResul
         elif source == "專員收現" and n == 1 and reporter in order.staff:
             who = [reporter]
         else:
-            res.unresolved.append([order.order_no, f"{order.date:%Y/%m/%d}", source, text,
-                                   f"{n}人但該單有{len(order.staff)}位專員，無法判斷是誰"])
+            if not quiet:
+                res.unresolved.append([order.order_no, f"{order.date:%Y/%m/%d}", source, text,
+                                       f"{n}人但該單有{len(order.staff)}位專員，無法判斷是誰"])
             return False
         for s in who:
             res.adjustments[(order.order_no, s)] = max(order.hours + sign * h, 0)
@@ -128,12 +130,18 @@ def derive_adjustments(orders: Iterable[Order], cash_rows: Iterable[dict]) -> Ad
     orders = [o for o in orders if o.staff]
     done = set()
     # A. 訂單備註
+    pending_note: Dict[str, Tuple[str, Tuple[int, int, float]]] = {}
     for o in orders:
         note = o.notes
         if not re.search(r"(加|減)時", note) or any(w in note for w in SKIP_WORDS):
             continue
-        if parse_people_hours(note) and _apply(o, note, "加收／退款備註", "", res):
+        ph = parse_people_hours(note)
+        if not ph:
+            continue
+        if _apply(o, note, "加收／退款備註", "", res, quiet=True):
             done.add(o.order_no)
+        else:
+            pending_note[o.order_no] = (note, ph)   # 人數對不上：等專員收現看是誰回報
     # B. 專員收現
     by_day: Dict[object, List[Order]] = {}
     for o in orders:
@@ -166,6 +174,16 @@ def derive_adjustments(orders: Iterable[Order], cash_rows: Iterable[dict]) -> Ad
         main = f"{r.get('adjust', '')} {r.get('actual_time', '')}"
         if not parse_people_hours(main) and parse_people_hours(r.get("reason", "")):
             main = f"{r.get('adjust', '')} {r.get('reason', '')}"
-        if _apply(o, main.strip(), "專員收現", r.get("reporter", ""), res):
+        hint = None
+        if o.order_no in pending_note and not parse_people_hours(main):
+            main = f"{pending_note[o.order_no][0]}（{r.get('reporter')}回報）"
+            hint = pending_note[o.order_no][1]
+        if _apply(o, main.strip(), "專員收現", r.get("reporter", ""), res, hint=hint):
             done.add(o.order_no)
+            pending_note.pop(o.order_no, None)
+    by_no = {o.order_no: o for o in orders}
+    for no, (note, ph) in pending_note.items():
+        o = by_no[no]
+        res.unresolved.append([no, f"{o.date:%Y/%m/%d}", "加收／退款備註", note,
+                               f"{ph[1]}人但該單有{len(o.staff)}位專員，也沒有專員收現可對，無法判斷是誰"])
     return res
