@@ -1,7 +1,7 @@
 """
 即時試算 vs 正式結算 比對（驗證用，不動期別檔）。
 
-試算：用該期的原始訂單匯出（{期別}訂單-{地區}，人工改時數之前）＋調薪資料＋期別檔的
+試算：用該期的原始訂單匯出（{期別}訂單-{地區}；-2 加上同月 -1，人工改時數之前）＋調薪資料＋期別檔的
       03新人實境／04新人實習，照 live_estimate 規則重算。
 結算：期別檔「清潔承攬」薪資表 2001～2027 列。下半月（-2）的薪資表是整個月累計，
       所以 -2 比對整個月（1 日～月底）。
@@ -108,11 +108,19 @@ def run(region: str, period: str, log=print):
             raise FileNotFoundError(title)
         return gc.open_by_key(res[0]["id"])
 
-    raw = by_title(f"{period}訂單-{region}")
     settle = by_title(f"{period}清潔承攬-{region}")
     salary = gc.open_by_key(ids["salary_id"])
 
-    raw_orders = order_rows(raw.sheet1, start, end)
+    # 期別訂單匯出只有半個月；-2 的薪資表是整月累計，要把 -1、-2 兩份合起來
+    raw_orders: Dict[str, dict] = {}
+    halves = [f"{period[:6]}-1", period] if period.endswith("-2") else [period]
+    for p_ in halves:
+        part = order_rows(by_title(f"{p_}訂單-{region}").sheet1, start, end)
+        for k, v in part.items():
+            key, n = k, 2
+            while key in raw_orders:
+                key = f"{v['order_no']}#{n}"; n += 1
+            raw_orders[key] = v
     rates = read_rates(salary, period[:6], log)
     interns = trainee_rows(settle.worksheet("04新人實習"))
     trainees = trainee_rows(settle.worksheet("03新人實境"))
