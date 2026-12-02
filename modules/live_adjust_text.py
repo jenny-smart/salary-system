@@ -139,12 +139,14 @@ def derive_adjustments(orders: Iterable[Order], cash_rows: Iterable[dict]) -> Ad
     for o in orders:
         by_day.setdefault(o.date, []).append(o)
     seen = set()
+    first = min((o.date for o in orders), default=None)
+    last = max((o.date for o in orders), default=None)
     for r in cash_rows:
         if "加減時" not in str(r.get("category", "")):
             continue
         d = parse_date(r.get("date"))
-        if d is None:
-            continue
+        if d is None or first is None or d < first or d > last:
+            continue   # 不在這次試算的日期範圍
         text = " ".join(str(r.get(k, "")) for k in ("adjust", "reason", "actual_time")).strip()
         key = (d, r.get("reporter"), _norm(r.get("customer")), text)
         if key in seen:          # 同一筆重複送出
