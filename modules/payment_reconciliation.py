@@ -1463,8 +1463,13 @@ def move_refund_and_prepaid(
     """
     1. 搬運已退款全部加收
     2. 搬運已退款全部退款
-    3. 去重（KEY：A+B+Y欄）
-    4. 搬運預收（不去重，依 H 欄日期由早到晚排序）
+    3. 搬運預收（依 H 欄日期由早到晚排序）
+    4. 去重（KEY：A+B+Y欄，範圍涵蓋整張「範本」，含先前已貼入的舊資料）
+
+    重跑同一期別時，步驟1-3一律往「範本」最後一列後面累加貼入；若不在
+    最後對整張範本去重，重跑會把已退款/預收資料重複貼一次。所以去重
+    放在最後，比對範圍是 A2 到目前「範本」最後一列（不是只比對這次
+    新貼的範圍），同一筆資料不管貼過幾次都只留一筆。
     """
     def log(msg):
         if log_fn:
@@ -1478,8 +1483,7 @@ def move_refund_and_prepaid(
     counts   = {}
 
     refund_keywords   = ["已退款全部加收", "已退款全部退款"]
-    refund_start_row  = None
-    total_refund_rows = 0
+    total_new_rows    = 0
 
     for keyword in refund_keywords:
         file_id = _find_sheet_by_keyword(folder_id, keyword)
@@ -1498,20 +1502,10 @@ def move_refund_and_prepaid(
             continue
 
         start_row = find_last_non_empty_row(template, 2) + 1
-        if refund_start_row is None:
-            refund_start_row = start_row
-
         paste_data(template, start_row, rows)
-        counts[keyword]    = len(rows)
-        total_refund_rows += len(rows)
+        counts[keyword]  = len(rows)
+        total_new_rows  += len(rows)
         log(f"✅ {keyword}：{len(rows)} 筆")
-
-    if total_refund_rows > 0 and refund_start_row:
-        log("🔵 退款資料去重中（KEY：A+B+Y欄）...")
-        deduped = _deduplicate_by_aby(template, refund_start_row, total_refund_rows)
-        removed = total_refund_rows - deduped
-        counts["去重後"] = deduped
-        log(f"✅ 去重完成：{deduped} 筆（移除 {removed} 筆重複）")
 
     prepaid_id = _find_sheet_by_keyword(folder_id, "預收")
     if not prepaid_id:
@@ -1527,16 +1521,31 @@ def move_refund_and_prepaid(
             start_row = find_last_non_empty_row(template, 2) + 1
             paste_data(template, start_row, rows)
             counts["預收"] = len(rows)
+            total_new_rows += len(rows)
             log(f"✅ 預收：{len(rows)} 筆（已依 H 欄日期由早到晚排序）")
         else:
             counts["預收"] = 0
             log("⚠️ 預收無資料")
 
+    if total_new_rows > 0:
+        last_row = find_last_non_empty_row(template, 2)
+        before   = last_row - 1  # 範本第2列開始的現有列數（含舊資料＋這次新貼的）
+        log(f"🔵 整張「範本」去重中（KEY：A+B+Y欄，範圍 A2:{last_row}，含先前已貼入的舊資料）...")
+        deduped = _deduplicate_by_aby(template, 2, last_row)
+        removed = before - deduped
+        counts["去重後"] = deduped
+        log(f"✅ 去重完成：{deduped} 筆（移除 {removed} 筆重複）")
+
     return counts
 
 
-def _deduplicate_by_aby(sheet, start_row: int, row_count: int) -> int:
-    all_data = sheet.get(f"A{start_row}:BJ{start_row + row_count - 1}")
+def _deduplicate_by_aby(sheet, start_row: int, end_row: int) -> int:
+    """對 A{start_row}:BJ{end_row}（絕對列號範圍，可含先前已貼入的舊資料）
+    依 A+B+Y 欄去重，同一筆保留第一次出現的那列。"""
+    if end_row < start_row:
+        return 0
+
+    all_data = sheet.get(f"A{start_row}:BJ{end_row}")
     if not all_data:
         return 0
 
@@ -1552,7 +1561,7 @@ def _deduplicate_by_aby(sheet, start_row: int, row_count: int) -> int:
             unique.append(row)
 
     if len(unique) < len(all_data):
-        sheet.batch_clear([f"A{start_row}:BJ{start_row + row_count - 1}"])
+        sheet.batch_clear([f"A{start_row}:BJ{end_row}"])
         if unique:
             sheet.update(f"A{start_row}", unique, value_input_option="USER_ENTERED")
 
