@@ -125,8 +125,20 @@ def read_staff_orders(ss, today: date, start: date) -> Optional[List[dict]]:
     return out
 
 
-def read_rates(ss, yyyymm: str) -> Dict[str, Rates]:
-    ws = ss.worksheet(f"{yyyymm}調薪資料")
+def pick_rate_sheet(titles: List[str], yyyymm: str) -> Optional[str]:
+    """取 ≤ yyyymm 最新的「YYYYMM調薪資料」（月初當月的還沒建時，用上個月的）。"""
+    cands = sorted(t for t in titles
+                   if re.fullmatch(r"\d{6}調薪資料", t) and t[:6] <= yyyymm)
+    return cands[-1] if cands else None
+
+
+def read_rates(ss, yyyymm: str, log=print) -> Dict[str, Rates]:
+    title = pick_rate_sheet([w.title for w in ss.worksheets()], yyyymm)
+    if title is None:
+        raise RuntimeError(f"找不到 {yyyymm} 以前的調薪資料分頁")
+    if title[:6] != yyyymm:
+        log(f"⚠️ 還沒有 {yyyymm}調薪資料，暫用 {title}")
+    ws = ss.worksheet(title)
     names, lm, af = ws.batch_get(["B3:B", "L3:M", "AA3:AF"])
     rates = {}
     for i, nm in enumerate(names):
@@ -216,7 +228,7 @@ def run(region: str, today: Optional[date] = None, dry_run: bool = False, log=pr
     source = "專員訂單"
     if orders is None:
         orders, source = read_orders(salary, today, start), "訂單資料"
-    rates = read_rates(salary, f"{today:%Y%m}")
+    rates = read_rates(salary, f"{today:%Y%m}", log)
     interns, bad_i = read_trainee_rows(salary, "新人實習", period, today)
     trainees, bad_t = read_trainee_rows(salary, "新人實境", period, today)
     adjustments = read_adjustments(allowance, orders)
@@ -257,6 +269,9 @@ def run(region: str, today: Optional[date] = None, dry_run: bool = False, log=pr
                            s.customer, s.hours, s.category, s.order_no, s.staff, note])
 
     log(f"專員 {len(summary) - 1} 人、明細 {len(detail) - 1} 列")
+    if not orders:
+        # 訂單來源缺資料時不要用空表蓋掉前一次的結果
+        raise RuntimeError(f"{region} {period} 讀不到任何訂單（{source}），不寫入；請檢查「{source}」是否有 {start:%m/%d}～{today:%m/%d} 的資料")
     if not dry_run:
         master = gc.open_by_key(MASTER_SHEET_ID)
         for title, values in ((f"即時試算-{region}", summary), (f"即時試算明細-{region}", detail)):
