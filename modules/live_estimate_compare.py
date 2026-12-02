@@ -39,10 +39,11 @@ def find_file(drive_files, title):
 
 
 def order_rows(ws, start, end) -> Dict[str, dict]:
-    b, e, hij, m, y, ah, bd = ws.batch_get(["B2:B", "E2:E", "H2:J", "M2:M", "Y2:Y", "AH2:AH", "BD2:BD"])
+    b, e, hij, m, y, ah, ap, ay, bd = ws.batch_get(
+        ["B2:B", "E2:E", "H2:J", "M2:M", "Y2:Y", "AH2:AH", "AP2:AP", "AY2:AY", "BD2:BD"])
     n = max(len(b), len(hij))
     pad = lambda rows: rows + [[]] * (n - len(rows))
-    b, e, hij, m, y, ah, bd = map(pad, (b, e, hij, m, y, ah, bd))
+    b, e, hij, m, y, ah, ap, ay, bd = map(pad, (b, e, hij, m, y, ah, ap, ay, bd))
     out = {}
     for i in range(n):
         no = (b[i] or [""])[0].strip()
@@ -62,7 +63,8 @@ def order_rows(ws, start, end) -> Dict[str, dict]:
         while key in out:            # 同訂單編號多列（拆單）
             key = f"{no}#{k}"; k += 1
         out[key] = dict(order_no=no, date=d, slot=h[1], hours=h[2],
-                        customer=(m[i] or [""])[0], staff=(ah[i] or [""])[0])
+                        customer=(m[i] or [""])[0], staff=(ah[i] or [""])[0],
+                        notes=f"{(ap[i] or [''])[0]} {(ay[i] or [''])[0]}".strip())
     return out
 
 
@@ -91,7 +93,7 @@ def trainee_rows(ws) -> List[dict]:
     return out
 
 
-def run(region: str, period: str, log=print):
+def run(region: str, period: str, with_adjust: bool = True, log=print):
     from modules.auth import get_jenny_gspread_client, get_jenny_drive_service
     gc = get_jenny_gspread_client()
     drive = get_jenny_drive_service()
@@ -124,7 +126,19 @@ def run(region: str, period: str, log=print):
     rates = read_rates(salary, period[:6], log)
     interns = trainee_rows(settle.worksheet("04新人實習"))
     trainees = trainee_rows(settle.worksheet("03新人實境"))
-    est = build_estimates(raw_orders.values(), rates, interns, trainees, read_cleanup(gc), start, end)
+    adj = None
+    if with_adjust:
+        from modules.live_adjust_text import Order, derive_adjustments
+        cash = gc.open_by_key(ids["allowance_id"]).worksheet("專員收現").get("C2:J")
+        cash_rows = [dict(reporter=(r + [""] * 8)[0].strip(), date=(r + [""] * 8)[1], customer=(r + [""] * 8)[2],
+                          category=(r + [""] * 8)[4], reason=(r + [""] * 8)[5], actual_time=(r + [""] * 8)[6],
+                          adjust=(r + [""] * 8)[7]) for r in cash]
+        orders_ = [Order(v["order_no"], v["date"], v["customer"], split_staff(v["staff"]),
+                         parse_number(v["hours"]), v.get("notes", "")) for v in raw_orders.values()]
+        adj = derive_adjustments(orders_, cash_rows)
+        log(f"加減時：套用 {len(adj.applied)} 筆、待確認 {len(adj.unresolved)} 筆")
+    est = build_estimates(raw_orders.values(), rates, interns, trainees, read_cleanup(gc), start, end,
+                          adj.adjustments if adj else None)
     log(f"{region} {period}（{start:%m/%d}～{end:%m/%d}）：原始訂單 {len(raw_orders)}、實習 {len(interns)}、實境 {len(trainees)}")
 
     sal = settle.worksheet("薪資表")
@@ -196,8 +210,16 @@ def run(region: str, period: str, log=print):
     if ws.row_count < need:
         ws.add_rows(need - ws.row_count)
     stamp = datetime.now(TZ).strftime("%Y/%m/%d %H:%M")
+    extra = []
+    if adj:
+        extra = ([[""], ["已套用的加減時（加收／退款備註、專員收現）"], ["訂單編號", "服務日期", "來源", "原文", "套用"]]
+                 + adj.applied
+                 + [[""], ["無法自動套用、要人工確認"], ["訂單編號", "服務日期", "來源", "原文", "原因"]]
+                 + adj.unresolved)
+    if ws.row_count < need + len(extra):
+        ws.add_rows(need + len(extra) - ws.row_count)
     ws.update("A1", [[f"{region} {period}（{start:%m/%d}～{end:%m/%d}）試算 vs 結算　{stamp}"]] + out
-              + [[""], ["人工調整過的訂單（原始匯出 vs 清潔訂單）"]] + od, value_input_option="USER_ENTERED")
+              + [[""], ["人工調整過的訂單（原始匯出 vs 清潔訂單）"]] + od + extra, value_input_option="USER_ENTERED")
     ws.freeze(rows=2, cols=1)
     log(f"已寫入「{title}」")
 
