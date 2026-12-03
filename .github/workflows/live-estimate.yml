@@ -1,4 +1,5 @@
 name: 即時試算
+run-name: ${{ inputs.scheduled_slot && format('cloud-{0}', inputs.scheduled_slot) || github.workflow }}
 
 # 讀各區訂單／調薪資料／新人實習實境／專員收現，寫 LemonSalarySystem「即時試算-{地區}」。
 # 不讀寫期別檔。每天 02:40 自動跑台北；手動可在 Actions 選地區、日期。
@@ -8,6 +9,10 @@ on:
     - cron: "40 18 * * *"
   workflow_dispatch:
     inputs:
+      scheduled_slot:
+        description: "tool-system 排程時段（手動執行留空）"
+        required: false
+        default: ""
       region:
         description: "地區，多區用逗號分隔"
         required: false
@@ -22,6 +27,8 @@ on:
 
 jobs:
   live-estimate:
+    # tool-system「排程設定」的 salary_live_estimate 啟用後，設 EXTERNAL_SCHEDULER_ENABLED=true 讓這裡的 cron 略過
+    if: github.event_name != 'schedule' || vars.EXTERNAL_SCHEDULER_ENABLED != 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
