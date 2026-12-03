@@ -42,4 +42,4 @@ jobs:
         run: |
           ARGS=(--region "$REGION")
           if [[ -n "${RUN_DATE:-}" ]]; then ARGS+=(--date "$RUN_DATE"); fi
-          python -m modules.live_estimate_runner "${ARGS[@]}"
+          python -m modules.live_estimate_compare --region 台北 --period 202611-2
