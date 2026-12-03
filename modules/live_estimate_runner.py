@@ -74,11 +74,11 @@ def read_region_ids(gc, region: str) -> Dict[str, str]:
 def read_orders(ss, today: date, start: date) -> List[dict]:
     ws = ss.worksheet("訂單資料")
     # 只讀需要的欄，避免讀到電話地址等個資
-    b, e, hij, m, y, ah, bd = ws.batch_get(
-        ["B2:B", "E2:E", "H2:J", "M2:M", "Y2:Y", "AH2:AH", "BD2:BD"])
+    b, e, hij, m, y, ah, ap, ay, bd = ws.batch_get(
+        ["B2:B", "E2:E", "H2:J", "M2:M", "Y2:Y", "AH2:AH", "AP2:AP", "AY2:AY", "BD2:BD"])
     n = max(len(b), len(hij))
     pad = lambda rows: rows + [[]] * (n - len(rows))
-    b, e, hij, m, y, ah, bd = map(pad, (b, e, hij, m, y, ah, bd))
+    b, e, hij, m, y, ah, ap, ay, bd = map(pad, (b, e, hij, m, y, ah, ap, ay, bd))
     out = []
     for i in range(n):
         item = (e[i] or [""])[0]
@@ -94,6 +94,7 @@ def read_orders(ss, today: date, start: date) -> List[dict]:
             order_no=(b[i] or [""])[0], date=d, slot=hij_row[1], hours=hij_row[2],
             customer=(m[i] or [""])[0], staff=(ah[i] or [""])[0],
             cancelled=bool(str((bd[i] or [""])[0]).strip()),
+            notes=f"{(ap[i] or [''])[0]} {(ay[i] or [''])[0]}".strip(),
         ))
     return out
 
@@ -109,7 +110,7 @@ def read_staff_orders(ss, today: date, start: date) -> Optional[List[dict]]:
     h = rows[0]
     col = lambda k: h.index(k) if k in h else -1
     idx = {k: col(k) for k in ("訂單編號", "服務日期", "服務時間", "服務時數", "客戶姓名",
-                               "服務專員", "購買項目", "取消狀態")}
+                               "服務專員", "購買項目", "取消狀態", "加收註記", "待退註記")}
     get = lambda r, k: (r[idx[k]] if 0 <= idx[k] < len(r) else "").strip()
     out = []
     for r in rows[1:]:
@@ -121,12 +122,25 @@ def read_staff_orders(ss, today: date, start: date) -> Optional[List[dict]]:
             continue
         out.append(dict(order_no=get(r, "訂單編號"), date=d, slot=get(r, "服務時間"),
                         hours=get(r, "服務時數"), customer=get(r, "客戶姓名"),
-                        staff=get(r, "服務專員"), cancelled=bool(get(r, "取消狀態"))))
+                        staff=get(r, "服務專員"), cancelled=bool(get(r, "取消狀態")),
+                        notes=f"{get(r, '加收註記')} {get(r, '待退註記')}".strip()))
     return out
 
 
-def read_rates(ss, yyyymm: str) -> Dict[str, Rates]:
-    ws = ss.worksheet(f"{yyyymm}調薪資料")
+def pick_rate_sheet(titles: List[str], yyyymm: str) -> Optional[str]:
+    """取 ≤ yyyymm 最新的「YYYYMM調薪資料」（月初當月的還沒建時，用上個月的）。"""
+    cands = sorted(t for t in titles
+                   if re.fullmatch(r"\d{6}調薪資料", t) and t[:6] <= yyyymm)
+    return cands[-1] if cands else None
+
+
+def read_rates(ss, yyyymm: str, log=print) -> Dict[str, Rates]:
+    title = pick_rate_sheet([w.title for w in ss.worksheets()], yyyymm)
+    if title is None:
+        raise RuntimeError(f"找不到 {yyyymm} 以前的調薪資料分頁")
+    if title[:6] != yyyymm:
+        log(f"⚠️ 還沒有 {yyyymm}調薪資料，暫用 {title}")
+    ws = ss.worksheet(title)
     names, lm, af = ws.batch_get(["B3:B", "L3:M", "AA3:AF"])
     rates = {}
     for i, nm in enumerate(names):
@@ -216,13 +230,27 @@ def run(region: str, today: Optional[date] = None, dry_run: bool = False, log=pr
     source = "專員訂單"
     if orders is None:
         orders, source = read_orders(salary, today, start), "訂單資料"
-    rates = read_rates(salary, f"{today:%Y%m}")
+    rates = read_rates(salary, f"{today:%Y%m}", log)
     interns, bad_i = read_trainee_rows(salary, "新人實習", period, today)
     trainees, bad_t = read_trainee_rows(salary, "新人實境", period, today)
-    adjustments = read_adjustments(allowance, orders)
+    # 加減時：先解析現有文字（加收／退款備註、專員收現舊格式），新表單有訂單編號的再覆蓋
+    from modules.live_adjust_text import Order, derive_adjustments
+    try:
+        cash = allowance.worksheet("專員收現").get("C2:J")
+    except Exception:
+        cash = []
+    cash_rows = [dict(reporter=(r + [""] * 8)[0].strip(), date=(r + [""] * 8)[1], customer=(r + [""] * 8)[2],
+                      category=(r + [""] * 8)[4], reason=(r + [""] * 8)[5], actual_time=(r + [""] * 8)[6],
+                      adjust=(r + [""] * 8)[7]) for r in cash]
+    live = [o for o in orders if not o.get("cancelled")]
+    parsed = derive_adjustments(
+        [Order(o["order_no"], o["date"], o.get("customer", ""), split_staff(o["staff"]),
+               parse_number(o["hours"]), o.get("notes", "")) for o in live], cash_rows)
+    adjustments = dict(parsed.adjustments)
+    adjustments.update(read_adjustments(allowance, orders))
     cleanup = read_cleanup(gc)
     log(f"{region} {period}（{start:%m/%d}～{today:%m/%d}）：訂單 {len(orders)}（{source}）、"
-        f"單價 {len(rates)} 人、實習 {len(interns)}、實境 {len(trainees)}、加減時 {len(adjustments)}")
+        f"單價 {len(rates)} 人、實習 {len(interns)}、實境 {len(trainees)}、加減時 {len(parsed.applied)} 筆（待確認 {len(parsed.unresolved)}）")
     if bad_i or bad_t:
         log(f"⚠️ 實習／實境日期無法判讀：{bad_i}／{bad_t} 列")
 
@@ -256,7 +284,14 @@ def run(region: str, today: Optional[date] = None, dry_run: bool = False, log=pr
             detail.append([period, name, f"{s.date:%Y/%m/%d}", week[s.date.weekday()], s.slot,
                            s.customer, s.hours, s.category, s.order_no, s.staff, note])
 
+    if parsed.applied or parsed.unresolved:
+        detail += [[""], ["加減時（從加收／退款備註、專員收現解析）"],
+                   ["訂單編號", "服務日期", "來源", "原文", "套用／無法套用原因"]]
+        detail += parsed.applied + [r[:4] + ["⚠️ " + r[4]] for r in parsed.unresolved]
     log(f"專員 {len(summary) - 1} 人、明細 {len(detail) - 1} 列")
+    if not orders:
+        # 訂單來源缺資料時不要用空表蓋掉前一次的結果
+        raise RuntimeError(f"{region} {period} 讀不到任何訂單（{source}），不寫入；請檢查「{source}」是否有 {start:%m/%d}～{today:%m/%d} 的資料")
     if not dry_run:
         master = gc.open_by_key(MASTER_SHEET_ID)
         for title, values in ((f"即時試算-{region}", summary), (f"即時試算明細-{region}", detail)):

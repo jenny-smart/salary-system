@@ -100,3 +100,13 @@ def test_intern_outside_range_paid_without_deduction():
                           interns=[dict(name="A", date="2026/11/10", hours=3)],
                           start=date(2026, 11, 16), end=date(2026, 11, 22))
     assert est["A"].hours["平日"] == 3 and est["A"].amount() == 3 * 280 + 3 * 200
+
+
+from modules.live_estimate_runner import pick_rate_sheet
+
+
+def test_pick_rate_sheet_falls_back_to_previous_month():
+    titles = ["202610調薪資料", "202611調薪資料", "202603調薪資料-old", "「202602調薪資料」的副本", "202612"]
+    assert pick_rate_sheet(titles, "202612") == "202611調薪資料"
+    assert pick_rate_sheet(titles, "202611") == "202611調薪資料"
+    assert pick_rate_sheet(titles, "202601") is None
