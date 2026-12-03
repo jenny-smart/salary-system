@@ -100,3 +100,25 @@ def test_intern_outside_range_paid_without_deduction():
                           interns=[dict(name="A", date="2026/11/10", hours=3)],
                           start=date(2026, 11, 16), end=date(2026, 11, 22))
     assert est["A"].hours["平日"] == 3 and est["A"].amount() == 3 * 280 + 3 * 200
+
+
+def test_rates_fall_back_to_previous_month_when_this_month_missing():
+    """2026-12-04 Jenny：202612調薪資料 12/15 才建，之前先用 202611。"""
+    from modules import live_estimate_runner as r
+
+    class WorksheetNotFound(Exception):
+        pass
+
+    class Ws:
+        def batch_get(self, _ranges):
+            return [[["王小明"]], [["500", "600"]], [[]]]
+
+    class Ss:
+        def worksheet(self, title):
+            if title != "202611調薪資料":
+                raise WorksheetNotFound(title)
+            return Ws()
+
+    rates, month = r.read_rates_with_fallback(Ss(), "202612")
+    assert month == "202611" and "王小明" in rates
+    assert r.previous_month("202701") == "202612"

@@ -8,6 +8,7 @@
         期別也依前一天判斷（例如 11/16 執行 → 202611-1 的 11/1～11/15）。
         之後可改讀 allowance_id「專員訂單」。
   單價：salary_id「{YYYYMM}調薪資料」B 姓名、L 調整後平日、M 調整後週末、AA:AF 大掃除。
+        本月還沒建（每月 15 日才建）就先用上個月的，「提醒」欄註明「單價暫用…不是正式結果」。
   實習／實境：salary_id「新人實習」「新人實境」：A 期別＝本期，或 A 空白（尚未付款，不論日期）。
   加減時：allowance_id「專員收現」有訂單編號＋實際時數的列（v2.8.0）。
   大掃除日期：LemonSalarySystem「大掃除日期」。
@@ -140,6 +141,25 @@ def read_rates(ss, yyyymm: str) -> Dict[str, Rates]:
     return rates
 
 
+def previous_month(yyyymm: str) -> str:
+    y, m = int(yyyymm[:4]), int(yyyymm[4:])
+    return f"{y - 1}12" if m == 1 else f"{y}{m - 1:02d}"
+
+
+def read_rates_with_fallback(ss, yyyymm: str, max_back: int = 2) -> Tuple[Dict[str, Rates], str]:
+    """2026-12-04 Jenny：本月調薪資料還沒建（每月 15 日才建）就先用上個月的，回傳（單價, 實際用的月份）。
+    新年度檔會保留最近一個月的調薪資料，所以 1 月也找得到上一年 12 月。"""
+    month = yyyymm
+    for _ in range(max_back + 1):
+        try:
+            return read_rates(ss, month), month
+        except Exception as exc:  # gspread WorksheetNotFound
+            if "WorksheetNotFound" not in type(exc).__name__ and "not found" not in str(exc).lower():
+                raise
+            month = previous_month(month)
+    raise RuntimeError(f"找不到 {yyyymm} 及前 {max_back} 個月的調薪資料")
+
+
 def read_trainee_rows(ss, sheet: str, period: str, ref: date) -> Tuple[List[dict], int]:
     rows = ss.worksheet(sheet).get("A2:K")
     out, skipped = [], 0
@@ -216,7 +236,11 @@ def run(region: str, today: Optional[date] = None, dry_run: bool = False, log=pr
     source = "專員訂單"
     if orders is None:
         orders, source = read_orders(salary, today, start), "訂單資料"
-    rates = read_rates(salary, f"{today:%Y%m}")
+    rates, rate_month = read_rates_with_fallback(salary, f"{today:%Y%m}")
+    rate_note = "" if rate_month == f"{today:%Y%m}" else \
+        f"單價暫用 {rate_month}調薪資料（{today:%Y%m}調薪資料還沒建），不是正式結果"
+    if rate_note:
+        log(f"⚠️ {rate_note}")
     interns, bad_i = read_trainee_rows(salary, "新人實習", period, today)
     trainees, bad_t = read_trainee_rows(salary, "新人實境", period, today)
     adjustments = read_adjustments(allowance, orders)
@@ -248,7 +272,7 @@ def run(region: str, today: Optional[date] = None, dry_run: bool = False, log=pr
                         *[e.hours[c] for c in CATEGORIES],
                         *[(e.rates.for_category(c) if e.rates else "") for c in rate_cols],
                         round(e.amount()),
-                        f"{today:%Y/%m/%d}", stamp, "；".join(e.warnings)])
+                        f"{today:%Y/%m/%d}", stamp, "；".join([*e.warnings, *([rate_note] if rate_note else [])])])
         for s in sessions:
             note = s.note
             if s.date in intern_days.get(name, ()):
@@ -270,7 +294,7 @@ def run(region: str, today: Optional[date] = None, dry_run: bool = False, log=pr
             ws.update("A1", values, value_input_option="USER_ENTERED")
             ws.freeze(rows=1)
             log(f"已寫入「{title}」")
-    return {"period": period, "staff": len(summary) - 1, "sessions": len(detail) - 1}
+    return {"period": period, "staff": len(summary) - 1, "sessions": len(detail) - 1, "rate_month": rate_month}
 
 
 def main():
