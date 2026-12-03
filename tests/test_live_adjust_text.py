@@ -46,3 +46,12 @@ def test_cash_actual_hours_for_whole_order():
     cash = [dict(reporter="劉士誠", date="2026/11/07", customer="Joanne黃", category="加減時",
                  reason="客人刪減項目", actual_time="09-15（6H)", adjust="一般客減時")]
     assert derive_adjustments([o], cash).adjustments == {("LC4", "劉士誠"): 6, ("LC4", "李佩蓉"): 6}
+
+
+def test_named_hours_in_note():
+    from modules.live_adjust_text import parse_named_hours
+    staff = ["黃柏維", "劉士誠"]
+    assert parse_named_hours("2026/11/19 此單為黃柏維2.5小時＋士誠3.5小時", staff) == {"黃柏維": 2.5, "劉士誠": 3.5}
+    o = Order("LC5", date(2026, 11, 17), "林", ["陳靜怡", "黃宥霖"], 3,
+              "因靜怡身體不適異動服務時間，客戶退1人1小時$ 600\n靜怡2小時/宥霖3.5小時，11/20已退")
+    assert derive_adjustments([o], []).adjustments == {("LC5", "陳靜怡"): 2, ("LC5", "黃宥霖"): 3.5}

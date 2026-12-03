@@ -9,6 +9,7 @@
 套用規則（每張單取一筆：A 優先，沒有才用 B）：
   - 有「N人M小時」：N＝該單專員數 → 全部 ±M；文字裡點名的專員剛好 N 位 → 那幾位 ±M；
     來源是專員收現且 N＝1 → 回報的專員 ±M；其他無法判斷 → 不套用，列入待確認。
+  - 每人時數寫明（靜怡2小時/宥霖3.5小時；名字可只寫名）→ 照寫的時數。
   - 只有實際時數（6H、6小時）：整張單改成該時數（只用在專員收現，備註不用）。
   - 「服務前」「異動」「轉平日／轉週末」的備註不是現場加減時，略過。
 """
@@ -79,6 +80,17 @@ def _norm(s: str) -> str:
     return re.sub(r"\s+", "", str(s or ""))
 
 
+def parse_named_hours(text: str, staff: List[str]) -> Dict[str, float]:
+    """「靜怡2小時/宥霖3.5小時」「黃柏維2.5小時＋士誠3.5小時」→ {全名: 時數}。
+    名字可以只寫名（士誠→劉士誠）；對不到或對到多位專員的就不算。"""
+    out: Dict[str, float] = {}
+    for token, h in re.findall(r"([\u4e00-\u9fff]{2,4}?)\s*(\d+(?:\.\d+)?)\s*(?:小時|小|H|h)", str(text or "")):
+        hits = [s for s in staff if s == token or s.endswith(token) or token.endswith(s)]
+        if len(hits) == 1:
+            out[hits[0]] = float(h)
+    return out
+
+
 def _apply(order: Order, text: str, source: str, reporter: str, res: AdjustResult,
            hint: Optional[Tuple[int, int, float]] = None, quiet: bool = False) -> bool:
     ph = parse_people_hours(text) or hint
@@ -133,6 +145,15 @@ def derive_adjustments(orders: Iterable[Order], cash_rows: Iterable[dict]) -> Ad
     pending_note: Dict[str, Tuple[str, Tuple[int, int, float]]] = {}
     for o in orders:
         note = o.notes
+        named = parse_named_hours(note, o.staff)
+        if len(named) >= 2 or (named and len(o.staff) == 1):
+            # 每人時數寫明（例：靜怡2小時/宥霖3.5小時）→ 直接用
+            for name, h in named.items():
+                res.adjustments[(o.order_no, name)] = h
+            res.applied.append([o.order_no, f"{o.date:%Y/%m/%d}", "加收／退款備註", note,
+                                "、".join(f"{k} {o.hours:g}→{v:g}小時" for k, v in named.items())])
+            done.add(o.order_no)
+            continue
         if not re.search(r"(加|減)時", note) or any(w in note for w in SKIP_WORDS):
             continue
         ph = parse_people_hours(note)
